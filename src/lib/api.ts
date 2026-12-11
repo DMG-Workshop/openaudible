@@ -61,3 +61,70 @@ export function formatDuration(ms: number | null | undefined): string {
   const s = total % 60;
   return h > 0 ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}:${String(s).padStart(2, "0")}`;
 }
+
+// ---- Audible account and catalog (no audio download) ----
+
+export type Marketplace = { countryCode: string; name: string; domain: string; marketplaceId: string };
+
+export type AudibleAccount = {
+  id: number;
+  countryCode: string;
+  withUsername: boolean;
+  displayName: string | null;
+  deviceName: string | null;
+  state: "registered" | "needs_reauth";
+  createdAt: number;
+  lastSyncAt: number | null;
+  lastError: string | null;
+  itemCount: number;
+};
+
+export type LoginStart = { loginId: string; url: string };
+
+export type SyncReport = { pages: number; items: number; added: number; removed: number; retries: number };
+
+export type CatalogItem = {
+  accountId: number;
+  asin: string;
+  title: string;
+  subtitle: string | null;
+  authors: string;
+  narrators: string;
+  series: { title: string; sequence: string | null }[];
+  runtimeMin: number | null;
+  releaseDate: string | null;
+  purchaseDate: string | null;
+  coverUrl: string | null;
+  hasPdf: boolean;
+  isFinished: boolean | null;
+  percentComplete: number | null;
+  removed: boolean;
+};
+
+/** Username sign-in exists only for these stores. */
+export const USERNAME_LOGIN_DOMAINS = ["com", "co.uk", "de"];
+
+export const audible = {
+  marketplaces: () => invoke<Marketplace[]>("audible_marketplaces"),
+  startLogin: (countryCode: string, withUsername: boolean) =>
+    invoke<LoginStart>("audible_start_login", { countryCode, withUsername }),
+  cancelLogin: (loginId: string) => invoke<void>("audible_cancel_login", { loginId }),
+  finishLogin: (loginId: string, url: string) =>
+    invoke<AudibleAccount>("audible_finish_login", { loginId, url }),
+  accounts: () => invoke<AudibleAccount[]>("audible_accounts"),
+  sync: (accountId: number) => invoke<SyncReport>("audible_sync", { accountId }),
+  cancelSync: (accountId: number) => invoke<void>("audible_cancel_sync", { accountId }),
+  items: (accountId: number | null, query: string, includeRemoved = false, offset = 0, limit = 200) =>
+    invoke<CatalogItem[]>("audible_items", { accountId, query, includeRemoved, offset, limit }),
+  removeAccount: (accountId: number, deregister: boolean, force: boolean) =>
+    invoke<void>("audible_remove_account", { accountId, deregister, force }),
+  openItem: (accountId: number, asin: string) => invoke<void>("audible_open_item", { accountId, asin }),
+};
+
+/** "10h 15m" from minutes. */
+export function formatMinutes(min: number | null | undefined): string {
+  if (min == null || !Number.isFinite(min)) return "—";
+  const h = Math.floor(min / 60);
+  const m = Math.round(min % 60);
+  return h > 0 ? `${h}h ${String(m).padStart(2, "0")}m` : `${m}m`;
+}

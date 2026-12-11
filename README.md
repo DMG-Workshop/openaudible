@@ -7,7 +7,14 @@ Built with Tauri 2 (Rust) and React. The pipeline lives in `crates/audioshelf-co
 with no UI dependencies, so it is tested headless against the real FFmpeg.
 
 > **Scope.** AudioShelf imports DRM-free `.m4b`, `.m4a` and `.mp3` files. It does not
-> decrypt Audible AAX/AAXC files.
+> download or decrypt Audible AAX/AAXC files.
+>
+> **Audible library (catalog only).** The "Audible library" tab signs in to your Audible
+> account in your own browser (you paste the final address back), registers AudioShelf
+> as a device on your Amazon account, and lists the books you own. Listening stays in
+> Audible's apps. Tokens are kept in the OS credential store. This uses undocumented
+> Audible endpoints and registers as the Audible iPhone app, which may conflict with
+> Audible's terms and can break without notice. "Remove" signs the device out again.
 
 ## Layout
 

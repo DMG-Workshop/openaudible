@@ -1,6 +1,7 @@
 //! AudioShelf core: library database, folder scanning, media probing and
-//! FFmpeg conversion jobs. Contains no UI code so it can be tested headless.
+//! FFmpeg conversion jobs, plus Audible account sign-in and catalog sync. Contains no UI code so it can be tested headless.
 
+pub mod audible;
 pub mod db;
 pub mod error;
 pub mod jobs;

@@ -7,7 +7,10 @@ use std::{path::Path, sync::Arc};
 /// enough for a desktop library; all access goes through `with_db`.
 pub type Db = Arc<Mutex<Connection>>;
 
-const MIGRATION_1: &str = include_str!("../../../migrations/0001_init.sql");
+const MIGRATIONS: &[&str] = &[
+    include_str!("../../../migrations/0001_init.sql"),
+    include_str!("../../../migrations/0002_audible.sql"),
+];
 
 pub fn open(path: &Path) -> Result<Db, AppError> {
     let conn = Connection::open(path)?;
@@ -24,9 +27,10 @@ fn open_connection(conn: Connection) -> Result<Db, AppError> {
          PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;",
     )?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version < 1 {
-        conn.execute_batch(MIGRATION_1)?;
-        conn.pragma_update(None, "user_version", 1)?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
+        // Each migration file wraps itself in BEGIN/COMMIT.
+        conn.execute_batch(sql)?;
+        conn.pragma_update(None, "user_version", i as i64 + 1)?;
     }
     // Jobs that were queued or running when the app quit cannot resume.
     conn.execute(

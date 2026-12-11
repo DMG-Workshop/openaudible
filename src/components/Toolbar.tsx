@@ -2,7 +2,17 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useState } from "react";
 import { api, type ScanReport } from "../lib/api";
 
-export function Toolbar({ onScanned }: { onScanned: (report: ScanReport) => void }) {
+type View = "library" | "audible";
+
+export function Toolbar({
+  view,
+  onView,
+  onScanned,
+}: {
+  view: View;
+  onView: (v: View) => void;
+  onScanned: (report: ScanReport) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
@@ -26,9 +36,19 @@ export function Toolbar({ onScanned }: { onScanned: (report: ScanReport) => void
   return (
     <header className="toolbar">
       <h1>AudioShelf</h1>
-      <button type="button" onClick={addFolders} disabled={busy}>
-        {busy ? "Scanning…" : "Add folder"}
-      </button>
+      <nav className="tabs" aria-label="Views">
+        <button type="button" aria-pressed={view === "library"} onClick={() => onView("library")}>
+          My files
+        </button>
+        <button type="button" aria-pressed={view === "audible"} onClick={() => onView("audible")}>
+          Audible library
+        </button>
+      </nav>
+      {view === "library" && (
+        <button type="button" onClick={addFolders} disabled={busy}>
+          {busy ? "Scanning…" : "Add folder"}
+        </button>
+      )}
       <span className="muted" role="status">{message}</span>
     </header>
   );

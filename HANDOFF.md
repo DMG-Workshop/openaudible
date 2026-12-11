@@ -13,7 +13,9 @@ Snapshot as of 2026-11-01. Repo: `DMG-Workshop/openaudible`.
 
 A clean-room audiobook library manager and M4B converter. It handles only DRM-free files: `.m4b`, `.m4a`, `.mp3`.
 
-It does not and will not handle Audible AAX/AAXC files. Decryption is out of scope, and the project should not add a downloader that logs into audible.com.
+It does not and will not handle Audible AAX/AAXC files. Decryption is out of scope.
+
+Audible accounts are supported for the **catalog only**: sign in, register a device, and sync the library list (titles, authors, series, cover URLs, progress). There is no audio download, no license or voucher request, and no activation-bytes lookup. Do not add those. Each book has "Open in Audible". Protocol notes are in `docs/audible-sync-design.md`.
 
 ## Layout
 
@@ -25,13 +27,24 @@ crates/audioshelf-core/   Tauri-free core
   src/jobs.rs             job queue (Semaphore), cancel, EventSink trait, sanitize, unique_path
   src/media/probe.rs      ffprobe JSON parsing, tag lookup
   src/media/convert.rs    ffmpeg run (-progress pipe:1), ffmetadata writer, .part rename
+  src/audible/            Audible sign-in and catalog sync (no audio)
+    locale.rs             11 marketplaces, Hosts (overridable for tests)
+    login.rs              PKCE OAuth URL, parse pasted /ap/maplanding address
+    device.rs             /auth/register, /auth/token refresh, /auth/deregister, Credentials
+    sign.rs               x-adp-* RSA-SHA256 request signing
+    client.rs             GET /1.0/... (signing, else bearer + locked lazy refresh)
+    library.rs            lenient item parsing, paged fetch, retry/backoff, cancel
+    accounts.rs           SecretStore trait, account rows, one-transaction save, search
+    service.rs            AudibleService: login -> registered -> sync / needs_reauth / remove
   tests/pipeline.rs       end-to-end tests against real ffmpeg/ffprobe
+  tests/audible.rs        sign-in and sync against a wiremock server (hand-written bodies)
 migrations/0001_init.sql  books, book_files, chapters, jobs, books_fts + triggers
+migrations/0002_audible.sql audible_accounts, audible_items, audible_sync_runs (no secrets)
 src-tauri/                Tauri 2 shell: commands + TauriSink; no business logic
   tauri.conf.json, capabilities/default.json, icons/
 src/                      React UI
   App.tsx, main.tsx, styles.css
-  components/Toolbar.tsx, LibraryView.tsx, MetadataSidebar.tsx, JobQueue.tsx
+  components/Toolbar.tsx, LibraryView.tsx, MetadataSidebar.tsx, JobQueue.tsx, AudiblePanel.tsx
   lib/api.ts              invoke wrappers, formatDuration
   state/jobs.ts           zustand store, useJobEvents
 scripts/
@@ -84,6 +97,9 @@ Local-only files to keep out of git: `src-tauri/binaries/` (gitignored), `target
 7. **Cleanup.** `package.json` includes `@testing-library/react` and `jsdom`, but no test uses them. Remove them or add the tests.
 8. **Windows-specific code** is not exercised locally.
 9. **Not built:** device sync, per-book settings, an updater.
+10. **Audible, unverified against the real service.** Only mocked tests exist. Shapes of `/1.0/library` items, the cover host (`m.media-amazon.com`, allowed in the CSP), and the signing date format were taken from the `audible` Python package, not observed. First real sign-in: capture one redacted library page as a test fixture.
+11. **Audible, Linux keychain.** Secrets go to Secret Service over D-Bus (`keyring`, `async-secret-service`). A desktop without a Secret Service provider (no GNOME Keyring or KWallet) fails sign-in with a credential-store error. Not tested on a real desktop.
+12. **Audible, not built:** linking catalog items to local DRM-free files, cover caching, companion-PDF download, incremental sync.
 
 ## Known gotchas
 
@@ -103,7 +119,7 @@ Local-only files to keep out of git: `src-tauri/binaries/` (gitignored), `target
 
 ## Requests declined
 
-- A clean-room OpenAudible or Libation clone that logs into audible.com and downloads or decrypts owned books. Declined: it is the same DRM-circumvention pipeline. Alternatives offered were a catalog built from user-supplied data and a design doc for legitimate DRM-free workflows.
+- Downloading or converting Audible audio (AAX/AAXC), including requesting content licenses or activation bytes. Declined as DRM circumvention, whatever the framing. What was built instead is the catalog-only Audible sync above.
 
 ## Where to start next
 

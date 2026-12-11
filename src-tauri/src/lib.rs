@@ -2,6 +2,12 @@
 //! No business logic lives here; each command delegates to the core crate.
 
 use audioshelf_core::{
+    audible::{
+        accounts::{Account, CatalogItem, SecretStore, SyncReport},
+        locale::Marketplace,
+        service::LoginStart,
+        AudibleError, AudibleService,
+    },
     db::{self, with_db, Db},
     jobs::{ConvertOpts, EventSink, JobEvent, JobManager},
     library::{self, BookDetail, BookSummary},
@@ -10,6 +16,7 @@ use audioshelf_core::{
 };
 use std::{path::PathBuf, sync::Arc};
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 
 pub const JOB_EVENT: &str = "job://progress";
 
@@ -17,6 +24,41 @@ pub struct AppState {
     pub db: Db,
     pub ffprobe: PathBuf,
     pub jobs: JobManager,
+    pub audible: Arc<AudibleService>,
+}
+
+/// Audible tokens and device keys in the OS credential store
+/// (macOS Keychain, Windows Credential Manager, Secret Service on Linux).
+struct KeyringStore {
+    service: String,
+}
+
+impl KeyringStore {
+    fn entry(&self, key: &str) -> Result<keyring::Entry, AudibleError> {
+        keyring::Entry::new(&self.service, key)
+            .map_err(|e| AudibleError::SecretStore(e.to_string()))
+    }
+}
+
+impl SecretStore for KeyringStore {
+    fn get(&self, key: &str) -> Result<Option<String>, AudibleError> {
+        match self.entry(key)?.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(AudibleError::SecretStore(e.to_string())),
+        }
+    }
+    fn set(&self, key: &str, value: &str) -> Result<(), AudibleError> {
+        self.entry(key)?
+            .set_password(value)
+            .map_err(|e| AudibleError::SecretStore(e.to_string()))
+    }
+    fn delete(&self, key: &str) -> Result<(), AudibleError> {
+        match self.entry(key)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(AudibleError::SecretStore(e.to_string())),
+        }
+    }
 }
 
 /// Forwards core job events to the WebView.
@@ -83,6 +125,98 @@ fn cancel_job(state: State<'_, AppState>, job_id: i64) -> Result<(), AppError> {
     state.jobs.cancel(job_id)
 }
 
+#[tauri::command]
+fn audible_marketplaces(state: State<'_, AppState>) -> Vec<Marketplace> {
+    state.audible.marketplaces().to_vec()
+}
+
+/// Starts a sign-in and opens Amazon's page in the system browser. The URL is
+/// returned too, so the user can open it by hand if the browser did not start.
+#[tauri::command]
+fn audible_start_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    country_code: String,
+    with_username: bool,
+) -> Result<LoginStart, AppError> {
+    let start = state.audible.start_login(&country_code, with_username)?;
+    if app.opener().open_url(&start.url, None::<&str>).is_err() {
+        // The error text contains the sign-in URL; keep it out of logs.
+        tracing::warn!("could not open the system browser for sign-in");
+    }
+    Ok(start)
+}
+
+#[tauri::command]
+fn audible_cancel_login(state: State<'_, AppState>, login_id: String) {
+    state.audible.cancel_login(&login_id);
+}
+
+#[tauri::command]
+async fn audible_finish_login(
+    state: State<'_, AppState>,
+    login_id: String,
+    url: String,
+) -> Result<Account, AppError> {
+    state.audible.finish_login(&login_id, &url).await
+}
+
+#[tauri::command]
+async fn audible_accounts(state: State<'_, AppState>) -> Result<Vec<Account>, AppError> {
+    state.audible.accounts().await
+}
+
+#[tauri::command]
+async fn audible_sync(state: State<'_, AppState>, account_id: i64) -> Result<SyncReport, AppError> {
+    state.audible.sync(account_id).await
+}
+
+#[tauri::command]
+fn audible_cancel_sync(state: State<'_, AppState>, account_id: i64) {
+    state.audible.cancel_sync(account_id);
+}
+
+#[tauri::command]
+async fn audible_items(
+    state: State<'_, AppState>,
+    account_id: Option<i64>,
+    query: String,
+    include_removed: bool,
+    offset: i64,
+    limit: i64,
+) -> Result<Vec<CatalogItem>, AppError> {
+    state
+        .audible
+        .items(account_id, query, include_removed, offset, limit)
+        .await
+}
+
+#[tauri::command]
+async fn audible_remove_account(
+    state: State<'_, AppState>,
+    account_id: i64,
+    deregister: bool,
+    force: bool,
+) -> Result<(), AppError> {
+    state
+        .audible
+        .remove_account(account_id, deregister, force)
+        .await
+}
+
+#[tauri::command]
+async fn audible_open_item(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    account_id: i64,
+    asin: String,
+) -> Result<(), AppError> {
+    let url = state.audible.item_url(account_id, asin).await?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| AppError::Internal(format!("could not open the browser: {e}")))
+}
+
 pub fn run() {
     tracing_subscriber::fmt()
         .with_env_filter(
@@ -92,6 +226,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
             std::fs::create_dir_all(&data)?;
@@ -103,7 +238,14 @@ pub fn run() {
                 data.join("scratch"),
                 2,
             );
+            let audible = Arc::new(AudibleService::new(
+                db.clone(),
+                Arc::new(KeyringStore {
+                    service: app.config().identifier.clone(),
+                }),
+            ));
             app.manage(AppState {
+                audible,
                 db,
                 ffprobe: bundled_binary("ffprobe"),
                 jobs,
@@ -116,6 +258,16 @@ pub fn run() {
             get_book,
             enqueue_convert,
             cancel_job,
+            audible_marketplaces,
+            audible_start_login,
+            audible_cancel_login,
+            audible_finish_login,
+            audible_accounts,
+            audible_sync,
+            audible_cancel_sync,
+            audible_items,
+            audible_remove_account,
+            audible_open_item,
         ])
         .run(tauri::generate_context!())
         .expect("error while running AudioShelf");
