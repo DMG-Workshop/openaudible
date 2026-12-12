@@ -7,6 +7,8 @@ pub enum AppError {
     #[error("io: {0}")]
     Io(#[from] std::io::Error),
     #[error("{0}")]
+    Audible(#[from] crate::audible::AudibleError),
+    #[error("{0}")]
     Internal(String),
 }
 

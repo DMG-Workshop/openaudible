@@ -178,10 +178,12 @@ pub fn persist(
 
         let book_id: i64 = tx.query_row(
             "INSERT INTO books (group_key, title, author, narrator, series, year, description,
-                                codec, bitrate_bps, duration_ms, missing, added_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?11)
+                                codec, bitrate_bps, duration_ms, missing, added_at, updated_at,
+                                title_key, author_key)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?11,?12,?13)
              ON CONFLICT(group_key) DO UPDATE SET
                title=excluded.title, author=excluded.author, narrator=excluded.narrator,
+               title_key=excluded.title_key, author_key=excluded.author_key,
                series=excluded.series, year=excluded.year, description=excluded.description,
                codec=excluded.codec, bitrate_bps=excluded.bitrate_bps,
                duration_ms=excluded.duration_ms, missing=0, updated_at=excluded.updated_at
@@ -198,6 +200,8 @@ pub fn persist(
                 first.bitrate_bps,
                 total_ms,
                 now,
+                crate::matching::title_key(&title),
+                crate::matching::author_key(first.author.as_deref().unwrap_or("")),
             ],
             |r| r.get(0),
         )?;
