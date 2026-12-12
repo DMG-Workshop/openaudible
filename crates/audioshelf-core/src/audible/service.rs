@@ -8,7 +8,7 @@
 //! ```
 
 use super::{
-    accounts::{self, secret_key, Account, CatalogItem, SecretStore, SyncReport},
+    accounts::{self, secret_key, Account, CatalogItem, CatalogQuery, SecretStore, SyncReport},
     client::AudibleClient,
     device::{self, Credentials},
     library::{self, FetchOptions},
@@ -250,25 +250,8 @@ impl AudibleService {
         .await
     }
 
-    pub async fn items(
-        &self,
-        account_id: Option<i64>,
-        query: String,
-        include_removed: bool,
-        offset: i64,
-        limit: i64,
-    ) -> Result<Vec<CatalogItem>, AppError> {
-        with_db(&self.db, move |c| {
-            accounts::search_items(
-                c,
-                account_id,
-                &query,
-                include_removed,
-                offset,
-                limit.clamp(1, 500),
-            )
-        })
-        .await
+    pub async fn items(&self, q: CatalogQuery) -> Result<Vec<CatalogItem>, AppError> {
+        with_db(&self.db, move |c| accounts::search_items(c, &q)).await
     }
 
     /// Removes the account. With `deregister`, first asks Amazon to remove the

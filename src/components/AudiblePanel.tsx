@@ -9,8 +9,10 @@ import {
   type Marketplace,
 } from "../lib/api";
 
+const PAGE = 200;
+
 /** Sign-in (system browser + paste-back), accounts, and the synced catalog. */
-export function AudiblePanel() {
+export function AudiblePanel({ onShowLocal }: { onShowLocal: (bookId: number) => void }) {
   const [accounts, setAccounts] = useState<AudibleAccount[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [catalogKey, setCatalogKey] = useState(0);
@@ -61,7 +63,7 @@ export function AudiblePanel() {
           “Open in Audible” on a book.
         </p>
       </aside>
-      <Catalog refreshKey={catalogKey} />
+      <Catalog refreshKey={catalogKey} onShowLocal={onShowLocal} />
     </div>
   );
 }
@@ -262,22 +264,40 @@ function AccountRow({
   );
 }
 
-function Catalog({ refreshKey }: { refreshKey: number }) {
+function Catalog({
+  refreshKey,
+  onShowLocal,
+}: {
+  refreshKey: number;
+  onShowLocal: (bookId: number) => void;
+}) {
   const [query, setQuery] = useState("");
+  const [notOnDisk, setNotOnDisk] = useState(false);
   const [items, setItems] = useState<CatalogItem[]>([]);
+  const [hasMore, setHasMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const seq = useRef(0);
 
+  // Fresh first page whenever the search changes; stale responses are dropped.
   useEffect(() => {
     const mine = ++seq.current;
     const t = setTimeout(() => {
-      audible.items(null, query).then(
-        (r) => mine === seq.current && (setItems(r), setError(null)),
+      audible.items({ query, notOnDisk, offset: 0, limit: PAGE }).then(
+        (r) => mine === seq.current && (setItems(r), setHasMore(r.length === PAGE), setError(null)),
         (e) => mine === seq.current && setError(String(e)),
       );
     }, 200);
     return () => clearTimeout(t);
-  }, [query, refreshKey]);
+  }, [query, notOnDisk, refreshKey]);
+
+  const loadMore = () => {
+    const mine = seq.current;
+    audible.items({ query, notOnDisk, offset: items.length, limit: PAGE }).then(
+      (r) => mine === seq.current && (setItems((prev) => [...prev, ...r]), setHasMore(r.length === PAGE)),
+      (e) => mine === seq.current && setError(String(e)),
+    );
+  };
+
 
   return (
     <main className="library">
@@ -289,8 +309,16 @@ function Catalog({ refreshKey }: { refreshKey: number }) {
         onChange={(e) => setQuery(e.target.value)}
         aria-label="Search your Audible library"
       />
+      <label className="check">
+        <input type="checkbox" checked={notOnDisk} onChange={(e) => setNotOnDisk(e.target.checked)} />
+        Only books without a copy in My files
+      </label>
       {error && <p className="job__error">{error}</p>}
-      {items.length === 0 && !error && <p className="muted">Nothing here yet. Sign in and sync an account.</p>}
+      {items.length === 0 && !error && (
+        <p className="muted">
+          {query || notOnDisk ? "No matching books." : "Nothing here yet. Sign in and sync an account."}
+        </p>
+      )}
       <ul className="catalog">
         {items.map((i) => (
           <li key={`${i.accountId}:${i.asin}`} className="catalog__item">
@@ -302,7 +330,10 @@ function Catalog({ refreshKey }: { refreshKey: number }) {
               </div>
             )}
             <div className="catalog__text">
-              <div className="card__title">{i.title}</div>
+              <div className="card__title">
+                {i.title}
+                {i.localBookId != null && <span className="badge">On disk</span>}
+              </div>
               {i.subtitle && <div className="card__meta">{i.subtitle}</div>}
               <div className="card__meta">{i.authors}</div>
               {i.series.length > 0 && (
@@ -315,12 +346,24 @@ function Catalog({ refreshKey }: { refreshKey: number }) {
                 {i.isFinished ? " · finished" : i.percentComplete ? ` · ${Math.round(i.percentComplete)}%` : ""}
               </div>
             </div>
-            <button type="button" onClick={() => void audible.openItem(i.accountId, i.asin)}>
-              Open in Audible
-            </button>
+            <div className="catalog__actions">
+              {i.localBookId != null && (
+                <button type="button" onClick={() => onShowLocal(i.localBookId!)}>
+                  Show in My files
+                </button>
+              )}
+              <button type="button" onClick={() => void audible.openItem(i.accountId, i.asin)}>
+                Open in Audible
+              </button>
+            </div>
           </li>
         ))}
       </ul>
+      {hasMore && (
+        <button type="button" className="load-more" onClick={loadMore}>
+          Load more
+        </button>
+      )}
     </main>
   );
 }

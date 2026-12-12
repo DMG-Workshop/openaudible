@@ -3,7 +3,7 @@
 
 use audioshelf_core::{
     audible::{
-        accounts::{Account, CatalogItem, SecretStore, SyncReport},
+        accounts::{Account, CatalogItem, CatalogQuery, SecretStore, SyncReport},
         locale::Marketplace,
         service::LoginStart,
         AudibleError, AudibleService,
@@ -179,16 +179,9 @@ fn audible_cancel_sync(state: State<'_, AppState>, account_id: i64) {
 #[tauri::command]
 async fn audible_items(
     state: State<'_, AppState>,
-    account_id: Option<i64>,
-    query: String,
-    include_removed: bool,
-    offset: i64,
-    limit: i64,
+    query: CatalogQuery,
 ) -> Result<Vec<CatalogItem>, AppError> {
-    state
-        .audible
-        .items(account_id, query, include_removed, offset, limit)
-        .await
+    state.audible.items(query).await
 }
 
 #[tauri::command]

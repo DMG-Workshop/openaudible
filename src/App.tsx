@@ -55,7 +55,12 @@ export default function App() {
           <JobQueue />
         </div>
       ) : (
-        <AudiblePanel />
+        <AudiblePanel
+          onShowLocal={(id) => {
+            setSelected(id);
+            setView("library");
+          }}
+        />
       )}
     </div>
   );

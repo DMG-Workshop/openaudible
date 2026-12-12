@@ -10,6 +10,7 @@ pub type Db = Arc<Mutex<Connection>>;
 const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0001_init.sql"),
     include_str!("../../../migrations/0002_audible.sql"),
+    include_str!("../../../migrations/0003_match_keys.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Db, AppError> {
@@ -32,6 +33,7 @@ fn open_connection(conn: Connection) -> Result<Db, AppError> {
         conn.execute_batch(sql)?;
         conn.pragma_update(None, "user_version", i as i64 + 1)?;
     }
+    crate::matching::backfill(&conn)?;
     // Jobs that were queued or running when the app quit cannot resume.
     conn.execute(
         "UPDATE jobs SET status='failed', error='interrupted by shutdown'

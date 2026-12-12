@@ -36,10 +36,12 @@ crates/audioshelf-core/   Tauri-free core
     library.rs            lenient item parsing, paged fetch, retry/backoff, cancel
     accounts.rs           SecretStore trait, account rows, one-transaction save, search
     service.rs            AudibleService: login -> registered -> sync / needs_reauth / remove
+  src/matching.rs         title/author keys linking catalog items to local books
   tests/pipeline.rs       end-to-end tests against real ffmpeg/ffprobe
   tests/audible.rs        sign-in and sync against a wiremock server (hand-written bodies)
 migrations/0001_init.sql  books, book_files, chapters, jobs, books_fts + triggers
 migrations/0002_audible.sql audible_accounts, audible_items, audible_sync_runs (no secrets)
+migrations/0003_match_keys.sql title_key/author_key on books and audible_items (backfilled on open)
 src-tauri/                Tauri 2 shell: commands + TauriSink; no business logic
   tauri.conf.json, capabilities/default.json, icons/
 src/                      React UI
@@ -99,7 +101,8 @@ Local-only files to keep out of git: `src-tauri/binaries/` (gitignored), `target
 9. **Not built:** device sync, per-book settings, an updater.
 10. **Audible, unverified against the real service.** Only mocked tests exist. Shapes of `/1.0/library` items, the cover host (`m.media-amazon.com`, allowed in the CSP), and the signing date format were taken from the `audible` Python package, not observed. First real sign-in: capture one redacted library page as a test fixture.
 11. **Audible, Linux keychain.** Secrets go to Secret Service over D-Bus (`keyring`, `async-secret-service`). A desktop without a Secret Service provider (no GNOME Keyring or KWallet) fails sign-in with a credential-store error. Not tested on a real desktop.
-12. **Audible, not built:** linking catalog items to local DRM-free files, cover caching, companion-PDF download, incremental sync.
+12. **Audible, not built:** cover caching, companion-PDF download, incremental sync.
+13. **Local matching is heuristic.** A catalog item links to a local book when the normalized title (`src/matching.rs`: lowercase, subtitle and bracketed notes dropped, leading or trailing article dropped) is equal and the first author's surname matches, or either side has no author. Different editions with the same title and author match; a retitled local copy does not. No ASIN tags are read from local files yet.
 
 ## Known gotchas
 

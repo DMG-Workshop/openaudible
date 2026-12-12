@@ -99,6 +99,18 @@ export type CatalogItem = {
   isFinished: boolean | null;
   percentComplete: number | null;
   removed: boolean;
+  /** Matching local DRM-free book (same title and author), if scanned. */
+  localBookId: number | null;
+};
+
+export type CatalogQuery = {
+  accountId?: number | null;
+  query?: string;
+  includeRemoved?: boolean;
+  /** Only books with no matching local copy. */
+  notOnDisk?: boolean;
+  offset?: number;
+  limit?: number;
 };
 
 /** Username sign-in exists only for these stores. */
@@ -114,8 +126,7 @@ export const audible = {
   accounts: () => invoke<AudibleAccount[]>("audible_accounts"),
   sync: (accountId: number) => invoke<SyncReport>("audible_sync", { accountId }),
   cancelSync: (accountId: number) => invoke<void>("audible_cancel_sync", { accountId }),
-  items: (accountId: number | null, query: string, includeRemoved = false, offset = 0, limit = 200) =>
-    invoke<CatalogItem[]>("audible_items", { accountId, query, includeRemoved, offset, limit }),
+  items: (query: CatalogQuery) => invoke<CatalogItem[]>("audible_items", { query }),
   removeAccount: (accountId: number, deregister: boolean, force: boolean) =>
     invoke<void>("audible_remove_account", { accountId, deregister, force }),
   openItem: (accountId: number, asin: string) => invoke<void>("audible_open_item", { accountId, asin }),

@@ -6,6 +6,7 @@ pub mod db;
 pub mod error;
 pub mod jobs;
 pub mod library;
+pub mod matching;
 pub mod media;
 pub mod scan;
 

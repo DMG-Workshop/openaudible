@@ -4,7 +4,7 @@
 
 use audioshelf_core::{
     audible::{
-        accounts::{secret_key, MemoryStore, SecretStore},
+        accounts::{secret_key, CatalogQuery, MemoryStore, SecretStore},
         device::Credentials,
         library::FetchOptions,
         locale::Hosts,
@@ -23,6 +23,7 @@ use wiremock::{
 };
 
 struct Env {
+    db: db::Db,
     server: MockServer,
     store: Arc<MemoryStore>,
     svc: Arc<AudibleService>,
@@ -32,7 +33,8 @@ async fn env(page_size: u32, backoff: Duration) -> Env {
     let server = MockServer::start().await;
     let store = Arc::new(MemoryStore::default());
     let uri = server.uri();
-    let svc = AudibleService::new(db::open_in_memory().unwrap(), store.clone())
+    let db = db::open_in_memory().unwrap();
+    let svc = AudibleService::new(db.clone(), store.clone())
         .with_hosts(Arc::new(move |_, _| Hosts::all(&uri)))
         .with_fetch_options(FetchOptions {
             page_size,
@@ -42,6 +44,7 @@ async fn env(page_size: u32, backoff: Duration) -> Env {
             max_pages: 10,
         });
     Env {
+        db,
         server,
         store,
         svc: Arc::new(svc),
@@ -98,6 +101,16 @@ async fn signed_in(e: &Env, private_key: &str) -> i64 {
         .id
 }
 
+fn q(account: i64, query: impl Into<String>, include_removed: bool) -> CatalogQuery {
+    CatalogQuery {
+        account_id: Some(account),
+        query: query.into(),
+        include_removed,
+        limit: 50,
+        ..Default::default()
+    }
+}
+
 fn creds(e: &Env, id: i64) -> Credentials {
     serde_json::from_str(&e.store.get(&secret_key(id)).unwrap().unwrap()).unwrap()
 }
@@ -140,11 +153,7 @@ async fn sign_in_then_paged_signed_sync_and_removal_tracking() {
     let r = e.svc.sync(id).await.unwrap();
     assert_eq!((r.pages, r.items, r.added, r.removed), (2, 3, 3, 0));
 
-    let found = e
-        .svc
-        .items(Some(id), "saga".into(), false, 0, 50)
-        .await
-        .unwrap();
+    let found = e.svc.items(q(id, "saga", false)).await.unwrap();
     assert_eq!(found.len(), 3);
     assert_eq!(found[0].authors, "Some Author");
     assert_eq!(
@@ -169,17 +178,13 @@ async fn sign_in_then_paged_signed_sync_and_removal_tracking() {
     assert_eq!((r.items, r.added, r.removed), (1, 0, 2));
     assert_eq!(
         e.svc
-            .items(Some(id), String::new(), false, 0, 50)
+            .items(q(id, String::new(), false))
             .await
             .unwrap()
             .len(),
         1
     );
-    let all = e
-        .svc
-        .items(Some(id), String::new(), true, 0, 50)
-        .await
-        .unwrap();
+    let all = e.svc.items(q(id, String::new(), true)).await.unwrap();
     assert_eq!(all.iter().filter(|i| i.removed).count(), 2);
     assert_eq!(e.svc.accounts().await.unwrap()[0].item_count, 1);
 }
@@ -404,4 +409,64 @@ async fn failed_deregistration_keeps_account_unless_forced() {
     assert_eq!(e.svc.accounts().await.unwrap().len(), 1);
     e.svc.remove_account(id, true, true).await.unwrap();
     assert!(e.svc.accounts().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn catalog_items_link_to_matching_local_books() {
+    let e = env(1000, Duration::from_millis(1)).await;
+    let id = signed_in(&e, &rsa_pem()).await;
+    {
+        let c = e.db.lock();
+        let add = |key: &str, title: &str, author: &str, missing: i64| {
+            c.execute(
+                "INSERT INTO books (group_key, title, author, missing, added_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 0, 0)",
+                rusqlite::params![key, title, author, missing],
+            )
+            .unwrap();
+            c.last_insert_rowid()
+        };
+        // Written without keys, as by a scan before this feature: backfill fills them.
+        let dune = add("/books/dune", "Dune (Unabridged)", "Herbert, Frank", 0);
+        add("/books/other-dune", "Dune", "Someone Else", 0);
+        add("/books/gone", "Hyperion", "Dan Simmons", 1);
+        audioshelf_core::matching::backfill(&c).unwrap();
+        assert_eq!(dune, 1);
+    }
+    let mut hyperion = item("A2", "Hyperion");
+    hyperion["authors"] = json!([{"name": "Dan Simmons"}]);
+    let mut dune = item("A1", "Dune");
+    dune["authors"] = json!([{"name": "Frank Herbert"}]);
+    Mock::given(method("GET"))
+        .and(path("/1.0/library"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"items": [dune, hyperion, item("A3", "Not On Disk")]})),
+        )
+        .mount(&e.server)
+        .await;
+    e.svc.sync(id).await.unwrap();
+
+    let items = e.svc.items(q(id, String::new(), false)).await.unwrap();
+    let local = |asin: &str| items.iter().find(|i| i.asin == asin).unwrap().local_book_id;
+    assert_eq!(
+        local("A1"),
+        Some(1),
+        "same title and surname, different tag formats"
+    );
+    assert_eq!(local("A2"), None, "local copy is missing from disk");
+    assert_eq!(local("A3"), None);
+
+    let mut only = q(id, "", false);
+    only.not_on_disk = true;
+    let missing: Vec<_> = e
+        .svc
+        .items(only)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|i| i.asin)
+        .collect();
+    assert_eq!(missing.len(), 2);
+    assert!(!missing.contains(&"A1".to_owned()));
 }

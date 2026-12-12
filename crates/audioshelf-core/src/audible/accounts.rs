@@ -178,8 +178,8 @@ pub fn save_sync(
             "INSERT INTO audible_items
                (account_id, asin, title, subtitle, authors, narrators, series_json, runtime_min,
                 release_date, purchase_date, language, cover_url, pdf_url, is_finished,
-                percent_complete, raw_json, first_seen_at, synced_at, removed_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17, NULL)
+                percent_complete, raw_json, first_seen_at, synced_at, removed_at, title_key, author_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?17, NULL, ?18, ?19)
              ON CONFLICT (account_id, asin) DO UPDATE SET
                title = excluded.title, subtitle = excluded.subtitle, authors = excluded.authors,
                narrators = excluded.narrators, series_json = excluded.series_json,
@@ -187,7 +187,8 @@ pub fn save_sync(
                purchase_date = excluded.purchase_date, language = excluded.language,
                cover_url = excluded.cover_url, pdf_url = excluded.pdf_url,
                is_finished = excluded.is_finished, percent_complete = excluded.percent_complete,
-               raw_json = excluded.raw_json, synced_at = excluded.synced_at, removed_at = NULL",
+               raw_json = excluded.raw_json, synced_at = excluded.synced_at, removed_at = NULL,
+               title_key = excluded.title_key, author_key = excluded.author_key",
         )?;
         for i in items {
             if !exists.exists(params![account_id, i.asin])? {
@@ -211,6 +212,8 @@ pub fn save_sync(
                 i.percent_complete,
                 i.raw.to_string(),
                 now,
+                crate::matching::title_key(&i.title),
+                crate::matching::author_key(&i.authors.join("; ")),
             ])?;
         }
     }
@@ -257,42 +260,63 @@ pub struct CatalogItem {
     pub is_finished: Option<bool>,
     pub percent_complete: Option<f64>,
     pub removed: bool,
+    /// A local DRM-free book with the same title and author, if one was scanned.
+    pub local_book_id: Option<i64>,
 }
 
 /// Catalog search over title, subtitle, authors, narrators and series.
 /// Removed items are listed only when `include_removed` is set.
-pub fn search_items(
-    c: &Connection,
-    account_id: Option<i64>,
-    query: &str,
-    include_removed: bool,
-    offset: i64,
-    limit: i64,
-) -> rusqlite::Result<Vec<CatalogItem>> {
+/// Catalog search parameters (also the shape the UI sends).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CatalogQuery {
+    pub account_id: Option<i64>,
+    pub query: String,
+    pub include_removed: bool,
+    /// Only items with no matching local book.
+    pub not_on_disk: bool,
+    pub offset: i64,
+    pub limit: i64,
+}
+
+pub fn search_items(c: &Connection, q: &CatalogQuery) -> rusqlite::Result<Vec<CatalogItem>> {
     let like = format!(
         "%{}%",
-        query
+        q.query
             .trim()
             .replace('\\', "\\\\")
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
     let mut st = c.prepare(
-        "SELECT account_id, asin, title, subtitle, authors, narrators, series_json, runtime_min,
-                release_date, purchase_date, cover_url, pdf_url IS NOT NULL, is_finished,
-                percent_complete, removed_at IS NOT NULL
-         FROM audible_items
-         WHERE (?1 IS NULL OR account_id = ?1)
-           AND (?2 OR removed_at IS NULL)
-           AND (title LIKE ?3 ESCAPE '\\' OR subtitle LIKE ?3 ESCAPE '\\'
-                OR authors LIKE ?3 ESCAPE '\\' OR narrators LIKE ?3 ESCAPE '\\'
-                OR series_json LIKE ?3 ESCAPE '\\')
+        "SELECT * FROM (
+           SELECT account_id, asin, title, subtitle, authors, narrators, series_json, runtime_min,
+                  release_date, purchase_date, cover_url, pdf_url IS NOT NULL, is_finished,
+                  percent_complete, removed_at IS NOT NULL,
+                  (SELECT b.id FROM books b
+                    WHERE i.title_key <> '' AND b.title_key = i.title_key AND b.missing = 0
+                      AND (b.author_key = '' OR i.author_key = '' OR b.author_key = i.author_key)
+                    ORDER BY b.id LIMIT 1) AS local_book_id
+           FROM audible_items i
+           WHERE (?1 IS NULL OR account_id = ?1)
+             AND (?2 OR removed_at IS NULL)
+             AND (title LIKE ?3 ESCAPE '\\' OR subtitle LIKE ?3 ESCAPE '\\'
+                  OR authors LIKE ?3 ESCAPE '\\' OR narrators LIKE ?3 ESCAPE '\\'
+                  OR series_json LIKE ?3 ESCAPE '\\'))
+         WHERE (NOT ?6 OR local_book_id IS NULL)
          ORDER BY purchase_date DESC, title COLLATE NOCASE
          LIMIT ?4 OFFSET ?5",
     )?;
     let rows = st
         .query_map(
-            params![account_id, include_removed, like, limit, offset],
+            params![
+                q.account_id,
+                q.include_removed,
+                like,
+                if q.limit <= 0 { 200 } else { q.limit.min(500) },
+                q.offset.max(0),
+                q.not_on_disk
+            ],
             |r| {
                 let series: String = r.get(6)?;
                 Ok(CatalogItem {
@@ -311,6 +335,7 @@ pub fn search_items(
                     is_finished: r.get(12)?,
                     percent_complete: r.get(13)?,
                     removed: r.get(14)?,
+                    local_book_id: r.get(15)?,
                 })
             },
         )?

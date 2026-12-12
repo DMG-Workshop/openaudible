@@ -69,13 +69,16 @@ button.link { padding: 0; border: 0; background: none; color: var(--accent); tex
 .catalog__item { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 8px; border-radius: 8px; background: var(--card); }
 .catalog__item img, .catalog__item .cover-fallback { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; font-size: 1.5rem; }
 .catalog__text { min-width: 0; }
+.load-more { margin-top: 12px; }
+.catalog__actions { display: flex; flex-direction: column; gap: 6px; }
+.badge { display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 999px; font-size: 0.75em; font-weight: 500; background: var(--accent); color: #fff; vertical-align: middle; }
 
 @media (max-width: 900px) {
   .audible { grid-template-columns: 1fr; overflow: auto; }
   .audible__side { border-right: 0; border-bottom: 1px solid var(--line); }
   .catalog__item { grid-template-columns: 48px minmax(0, 1fr); }
   .catalog__item img, .catalog__item .cover-fallback { width: 48px; height: 48px; }
-  .catalog__item > button { grid-column: 1 / -1; }
+  .catalog__actions { grid-column: 1 / -1; flex-direction: row; flex-wrap: wrap; }
   .shell { grid-template-columns: 1fr; overflow: auto; }
   .sidebar, .queue { border-left: 0; border-top: 1px solid var(--line); }
   .toolbar { flex-wrap: wrap; }
