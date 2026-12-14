@@ -27,6 +27,7 @@ struct Env {
     server: MockServer,
     store: Arc<MemoryStore>,
     svc: Arc<AudibleService>,
+    covers: tempfile::TempDir,
 }
 
 async fn env(page_size: u32, backoff: Duration) -> Env {
@@ -34,8 +35,11 @@ async fn env(page_size: u32, backoff: Duration) -> Env {
     let store = Arc::new(MemoryStore::default());
     let uri = server.uri();
     let db = db::open_in_memory().unwrap();
+    let covers = tempfile::tempdir().unwrap();
     let svc = AudibleService::new(db.clone(), store.clone())
         .with_hosts(Arc::new(move |_, _| Hosts::all(&uri)))
+        .with_cover_dir(covers.path().join("covers"))
+        .with_cover_hosts(vec!["127.0.0.1".into()])
         .with_fetch_options(FetchOptions {
             page_size,
             max_retries: 3,
@@ -48,6 +52,7 @@ async fn env(page_size: u32, backoff: Duration) -> Env {
         server,
         store,
         svc: Arc::new(svc),
+        covers,
     }
 }
 
@@ -469,4 +474,95 @@ async fn catalog_items_link_to_matching_local_books() {
         .collect();
     assert_eq!(missing.len(), 2);
     assert!(!missing.contains(&"A1".to_owned()));
+}
+
+#[tokio::test]
+async fn covers_are_cached_safely_and_only_once() {
+    let e = env(1000, Duration::from_millis(1)).await;
+    let id = signed_in(&e, &rsa_pem()).await;
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, b'J', b'F', b'I', b'F'];
+    Mock::given(method("GET"))
+        .and(path("/img/A1.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(jpeg.to_vec()))
+        .expect(1)
+        .mount(&e.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/img/A2.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>sign in</html>"))
+        .mount(&e.server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/img/A1-new.jpg"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(jpeg.to_vec()))
+        .expect(1)
+        .mount(&e.server)
+        .await;
+
+    let with_cover = |asin: &str, url: String| {
+        let mut i = item(asin, asin);
+        i["product_images"] = json!({"500": url});
+        i
+    };
+    let base = e.server.uri();
+    let library = |a1: &str| {
+        json!({"items": [
+            with_cover("A1", format!("{base}/img/{a1}")),
+            with_cover("A2", format!("{base}/img/A2.jpg")),
+            with_cover("A3", "https://not-allowed.example/x.jpg".into()),
+        ]})
+    };
+    Mock::given(method("GET"))
+        .and(path("/1.0/library"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(library("A1.jpg")))
+        .up_to_n_times(1)
+        .mount(&e.server)
+        .await;
+    e.svc.sync(id).await.unwrap();
+
+    let r = e.svc.cache_covers(id).await.unwrap();
+    assert_eq!(
+        (r.saved, r.failed),
+        (1, 2),
+        "HTML body and foreign host are refused"
+    );
+    let items = e.svc.items(q(id, "", false)).await.unwrap();
+    let a1 = items.iter().find(|i| i.asin == "A1").unwrap();
+    let saved = a1.cover_path.clone().expect("A1 cover cached");
+    assert!(saved.starts_with(e.covers.path().to_str().unwrap()));
+    assert!(saved.ends_with(&format!("{id}-A1.jpg")));
+    assert_eq!(std::fs::read(&saved).unwrap(), jpeg);
+    assert!(items
+        .iter()
+        .filter(|i| i.asin != "A1")
+        .all(|i| i.cover_path.is_none()));
+    let leftovers: Vec<_> = std::fs::read_dir(e.covers.path().join("covers"))
+        .unwrap()
+        .map(|d| d.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(leftovers, vec![format!("{id}-A1.jpg")], "no partial files");
+
+    // Second run: A1 is not fetched again (expect(1) above); the refused ones retry.
+    let r = e.svc.cache_covers(id).await.unwrap();
+    assert_eq!((r.saved, r.failed), (0, 2));
+
+    // The cover URL changes on the next sync: it is fetched again.
+    Mock::given(method("GET"))
+        .and(path("/1.0/library"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(library("A1-new.jpg")))
+        .mount(&e.server)
+        .await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    e.svc.sync(id).await.unwrap();
+    let r = e.svc.cache_covers(id).await.unwrap();
+    assert_eq!((r.saved, r.failed), (1, 2));
+
+    // Removing the account deletes its covers.
+    e.svc.remove_account(id, false, false).await.unwrap();
+    assert_eq!(
+        std::fs::read_dir(e.covers.path().join("covers"))
+            .unwrap()
+            .count(),
+        0
+    );
 }

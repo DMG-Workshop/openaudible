@@ -9,6 +9,7 @@
 
 pub mod accounts;
 pub mod client;
+pub mod covers;
 pub mod device;
 pub mod error;
 pub mod library;

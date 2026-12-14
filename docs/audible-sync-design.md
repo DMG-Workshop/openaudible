@@ -5,8 +5,8 @@ Decisions made in review: Rust inside AudioShelf; system browser with the
 final address pasted back; Audible-username sign-in supported (US, UK, DE);
 the risk of undocumented endpoints and iPhone device type accepted.
 Local-file linking is done with stored match keys (`src/matching.rs`, migration
-0003) instead of a `book_links` table. Not yet done: §2.3 extras queue (cover
-caching, PDFs).
+0003) instead of a `book_links` table. Cover caching is done (`src/audible/covers.rs`,
+migration 0004). Not yet done: companion PDFs.
 
 Scope: sign in, register a device, persist and refresh tokens, sync the library
 catalog, and fetch unencrypted extras (cover art, companion PDFs). **Out of scope:**

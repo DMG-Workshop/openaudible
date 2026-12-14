@@ -101,7 +101,11 @@ export type CatalogItem = {
   removed: boolean;
   /** Matching local DRM-free book (same title and author), if scanned. */
   localBookId: number | null;
+  /** Local copy of the cover (app data folder), once saved. */
+  coverPath: string | null;
 };
+
+export type CoverReport = { saved: number; failed: number };
 
 export type CatalogQuery = {
   accountId?: number | null;
@@ -126,6 +130,7 @@ export const audible = {
   accounts: () => invoke<AudibleAccount[]>("audible_accounts"),
   sync: (accountId: number) => invoke<SyncReport>("audible_sync", { accountId }),
   cancelSync: (accountId: number) => invoke<void>("audible_cancel_sync", { accountId }),
+  cacheCovers: (accountId: number) => invoke<CoverReport>("audible_cache_covers", { accountId }),
   items: (query: CatalogQuery) => invoke<CatalogItem[]>("audible_items", { query }),
   removeAccount: (accountId: number, deregister: boolean, force: boolean) =>
     invoke<void>("audible_remove_account", { accountId, deregister, force }),

@@ -1,3 +1,4 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   audible,
@@ -205,7 +206,15 @@ function AccountRow({
     setStatus("Syncing…");
     try {
       const r = await audible.sync(a.id);
-      setStatus(`${r.items} books, ${r.added} new, ${r.removed} no longer listed.`);
+      const summary = `${r.items} books, ${r.added} new, ${r.removed} no longer listed.`;
+      setStatus(`${summary} Saving covers…`);
+      await onChanged();
+      try {
+        const c = await audible.cacheCovers(a.id);
+        setStatus(c.failed ? `${summary} ${c.failed} covers could not be saved.` : summary);
+      } catch (e) {
+        setStatus(`${summary} Covers: ${String(e)}`);
+      }
     } catch (e) {
       setStatus(null);
       onError(String(e));
@@ -322,8 +331,13 @@ function Catalog({
       <ul className="catalog">
         {items.map((i) => (
           <li key={`${i.accountId}:${i.asin}`} className="catalog__item">
-            {i.coverUrl ? (
-              <img src={i.coverUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+            {i.coverPath || i.coverUrl ? (
+              <img
+                src={i.coverPath ? convertFileSrc(i.coverPath) : i.coverUrl!}
+                alt=""
+                loading="lazy"
+                referrerPolicy="no-referrer"
+              />
             ) : (
               <div className="cover-fallback" aria-hidden>
                 📖

@@ -10,6 +10,7 @@
 use super::{
     accounts::{self, secret_key, Account, CatalogItem, CatalogQuery, SecretStore, SyncReport},
     client::AudibleClient,
+    covers,
     device::{self, Credentials},
     library::{self, FetchOptions},
     locale::{self, Hosts, Marketplace, MARKETPLACES},
@@ -20,10 +21,16 @@ use crate::{
     db::{now_ms, with_db, Db},
     AppError,
 };
+use futures_util::{stream, StreamExt};
 use parking_lot::Mutex;
 use rand::RngCore;
 use serde::Serialize;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 use tokio_util::sync::CancellationToken;
 
 pub type HostsFn = Arc<dyn Fn(&Marketplace, bool) -> Hosts + Send + Sync>;
@@ -43,6 +50,16 @@ pub struct AudibleService {
     fetch: FetchOptions,
     pending: Mutex<HashMap<String, PendingLogin>>,
     syncing: Mutex<HashMap<i64, CancellationToken>>,
+    cover_dir: Option<PathBuf>,
+    cover_hosts: Vec<String>,
+    covering: Mutex<HashSet<i64>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverReport {
+    pub saved: usize,
+    pub failed: usize,
 }
 
 impl AudibleService {
@@ -61,12 +78,30 @@ impl AudibleService {
             fetch: FetchOptions::default(),
             pending: Mutex::default(),
             syncing: Mutex::default(),
+            cover_dir: None,
+            cover_hosts: covers::DEFAULT_COVER_HOSTS
+                .iter()
+                .map(|h| (*h).to_owned())
+                .collect(),
+            covering: Mutex::default(),
         }
     }
 
     /// Points every request at other hosts (tests use a mock server).
     pub fn with_hosts(mut self, hosts: HostsFn) -> Self {
         self.hosts = hosts;
+        self
+    }
+
+    /// Enables cover caching into `dir` (inside the app data folder).
+    pub fn with_cover_dir(mut self, dir: PathBuf) -> Self {
+        self.cover_dir = Some(dir);
+        self
+    }
+
+    /// Replaces the allowed cover image hosts (tests use the mock server).
+    pub fn with_cover_hosts(mut self, hosts: Vec<String>) -> Self {
+        self.cover_hosts = hosts;
         self
     }
 
@@ -286,6 +321,9 @@ impl AudibleService {
         }
         let store = self.secrets.clone();
         tokio::task::spawn_blocking(move || store.delete(&secret_key(id))).await??;
+        if let Some(dir) = &self.cover_dir {
+            remove_account_covers(dir, id).await;
+        }
         with_db(&self.db, move |c| accounts::delete_account(c, id)).await
     }
 }
@@ -299,5 +337,83 @@ impl AudibleService {
         let acct = self.account(account_id).await?;
         let m = locale::marketplace(&acct.country_code)?;
         Ok(format!("https://www.audible.{}/pd/{asin}", m.domain))
+    }
+}
+
+impl AudibleService {
+    /// Saves local copies of covers that are missing or whose URL changed.
+    /// Failures are counted and logged; a later run retries them.
+    pub async fn cache_covers(&self, account_id: i64) -> Result<CoverReport, AppError> {
+        let Some(dir) = self.cover_dir.clone() else {
+            return Ok(CoverReport::default());
+        };
+        if !self.covering.lock().insert(account_id) {
+            return Err(AppError::Internal(
+                "covers are already being saved for this account".into(),
+            ));
+        }
+        let result = self.cache_covers_inner(account_id, dir).await;
+        self.covering.lock().remove(&account_id);
+        result
+    }
+
+    async fn cache_covers_inner(
+        &self,
+        account_id: i64,
+        dir: PathBuf,
+    ) -> Result<CoverReport, AppError> {
+        let pending = with_db(&self.db, move |c| accounts::pending_covers(c, account_id)).await?;
+        let results: Vec<_> = stream::iter(pending)
+            .map(|p| {
+                let dir = dir.clone();
+                async move {
+                    if !covers::safe_asin(&p.asin) {
+                        return (p, Err(AudibleError::Protocol("unusable ASIN".into())));
+                    }
+                    let stem = format!("{account_id}-{}", p.asin);
+                    let r = covers::fetch(&self.http, &p.url, &self.cover_hosts, &dir, &stem).await;
+                    (p, r)
+                }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+
+        let mut report = CoverReport::default();
+        let mut saved = Vec::new();
+        for (p, r) in results {
+            match r {
+                Ok(path) => saved.push((p, path.to_string_lossy().into_owned())),
+                Err(e) => {
+                    report.failed += 1;
+                    tracing::warn!("cover for {}: {e}", p.asin);
+                }
+            }
+        }
+        report.saved = saved.len();
+        with_db(&self.db, move |c| {
+            let tx = c.transaction()?;
+            for (p, path) in &saved {
+                accounts::set_cover(&tx, account_id, &p.asin, path, &p.url)?;
+            }
+            tx.commit()
+        })
+        .await?;
+        Ok(report)
+    }
+}
+
+/// Deletes `{id}-*` files from the cover folder. Best-effort.
+async fn remove_account_covers(dir: &std::path::Path, account_id: i64) {
+    let prefix = format!("{account_id}-");
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            if let Err(e) = tokio::fs::remove_file(entry.path()).await {
+                tracing::warn!("could not delete cover {}: {e}", entry.path().display());
+            }
+        }
     }
 }

@@ -5,7 +5,7 @@ use audioshelf_core::{
     audible::{
         accounts::{Account, CatalogItem, CatalogQuery, SecretStore, SyncReport},
         locale::Marketplace,
-        service::LoginStart,
+        service::{CoverReport, LoginStart},
         AudibleError, AudibleService,
     },
     db::{self, with_db, Db},
@@ -172,6 +172,14 @@ async fn audible_sync(state: State<'_, AppState>, account_id: i64) -> Result<Syn
 }
 
 #[tauri::command]
+async fn audible_cache_covers(
+    state: State<'_, AppState>,
+    account_id: i64,
+) -> Result<CoverReport, AppError> {
+    state.audible.cache_covers(account_id).await
+}
+
+#[tauri::command]
 fn audible_cancel_sync(state: State<'_, AppState>, account_id: i64) {
     state.audible.cancel_sync(account_id);
 }
@@ -231,12 +239,15 @@ pub fn run() {
                 data.join("scratch"),
                 2,
             );
-            let audible = Arc::new(AudibleService::new(
-                db.clone(),
-                Arc::new(KeyringStore {
-                    service: app.config().identifier.clone(),
-                }),
-            ));
+            let audible = Arc::new(
+                AudibleService::new(
+                    db.clone(),
+                    Arc::new(KeyringStore {
+                        service: app.config().identifier.clone(),
+                    }),
+                )
+                .with_cover_dir(data.join("audible-covers")),
+            );
             app.manage(AppState {
                 audible,
                 db,
@@ -258,6 +269,7 @@ pub fn run() {
             audible_accounts,
             audible_sync,
             audible_cancel_sync,
+            audible_cache_covers,
             audible_items,
             audible_remove_account,
             audible_open_item,

@@ -262,6 +262,48 @@ pub struct CatalogItem {
     pub removed: bool,
     /// A local DRM-free book with the same title and author, if one was scanned.
     pub local_book_id: Option<i64>,
+    /// Downloaded copy of the cover, if cached.
+    pub cover_path: Option<String>,
+}
+
+/// A cover that has no local copy, or whose URL changed since it was saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCover {
+    pub asin: String,
+    pub url: String,
+}
+
+pub fn pending_covers(c: &Connection, account_id: i64) -> rusqlite::Result<Vec<PendingCover>> {
+    let mut st = c.prepare(
+        "SELECT asin, cover_url FROM audible_items
+         WHERE account_id = ?1 AND removed_at IS NULL AND cover_url IS NOT NULL
+           AND (cover_path IS NULL OR cover_source IS NOT cover_url)
+         ORDER BY purchase_date DESC",
+    )?;
+    let rows = st
+        .query_map([account_id], |r| {
+            Ok(PendingCover {
+                asin: r.get(0)?,
+                url: r.get(1)?,
+            })
+        })?
+        .collect();
+    rows
+}
+
+pub fn set_cover(
+    c: &Connection,
+    account_id: i64,
+    asin: &str,
+    path: &str,
+    source: &str,
+) -> rusqlite::Result<()> {
+    c.execute(
+        "UPDATE audible_items SET cover_path = ?3, cover_source = ?4
+         WHERE account_id = ?1 AND asin = ?2",
+        params![account_id, asin, path, source],
+    )?;
+    Ok(())
 }
 
 /// Catalog search over title, subtitle, authors, narrators and series.
@@ -296,7 +338,8 @@ pub fn search_items(c: &Connection, q: &CatalogQuery) -> rusqlite::Result<Vec<Ca
                   (SELECT b.id FROM books b
                     WHERE i.title_key <> '' AND b.title_key = i.title_key AND b.missing = 0
                       AND (b.author_key = '' OR i.author_key = '' OR b.author_key = i.author_key)
-                    ORDER BY b.id LIMIT 1) AS local_book_id
+                    ORDER BY b.id LIMIT 1) AS local_book_id,
+                  cover_path
            FROM audible_items i
            WHERE (?1 IS NULL OR account_id = ?1)
              AND (?2 OR removed_at IS NULL)
@@ -336,6 +379,7 @@ pub fn search_items(c: &Connection, q: &CatalogQuery) -> rusqlite::Result<Vec<Ca
                     percent_complete: r.get(13)?,
                     removed: r.get(14)?,
                     local_book_id: r.get(15)?,
+                    cover_path: r.get(16)?,
                 })
             },
         )?
