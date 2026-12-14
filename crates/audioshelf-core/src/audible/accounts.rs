@@ -264,6 +264,9 @@ pub struct CatalogItem {
     pub local_book_id: Option<i64>,
     /// Downloaded copy of the cover, if cached.
     pub cover_path: Option<String>,
+    /// How `local_book_id` was found: "asin" (same ASIN in the file's tags or
+    /// name) or "title" (same title and author keys).
+    pub match_kind: Option<String>,
 }
 
 /// A cover that has no local copy, or whose URL changed since it was saved.
@@ -335,12 +338,24 @@ pub fn search_items(c: &Connection, q: &CatalogQuery) -> rusqlite::Result<Vec<Ca
            SELECT account_id, asin, title, subtitle, authors, narrators, series_json, runtime_min,
                   release_date, purchase_date, cover_url, pdf_url IS NOT NULL, is_finished,
                   percent_complete, removed_at IS NOT NULL,
-                  (SELECT b.id FROM books b
-                    WHERE i.title_key <> '' AND b.title_key = i.title_key AND b.missing = 0
-                      AND (b.author_key = '' OR i.author_key = '' OR b.author_key = i.author_key)
-                    ORDER BY b.id LIMIT 1) AS local_book_id,
-                  cover_path
-           FROM audible_items i
+                  COALESCE(asin_book, title_book) AS local_book_id,
+                  cover_path,
+                  CASE WHEN asin_book IS NOT NULL THEN 'asin'
+                       WHEN title_book IS NOT NULL THEN 'title' END
+           FROM (SELECT i.*,
+                   (SELECT b.id FROM books b
+                     WHERE b.asin = i.asin AND b.missing = 0
+                     ORDER BY b.id LIMIT 1) AS asin_book,
+                   -- A book whose ASIN belongs to another item in this account's
+                   -- catalog is that item's copy, not this one's (editions share titles).
+                   (SELECT b.id FROM books b
+                     WHERE i.title_key <> '' AND b.title_key = i.title_key AND b.missing = 0
+                       AND (b.author_key = '' OR i.author_key = '' OR b.author_key = i.author_key)
+                       AND (b.asin = '' OR NOT EXISTS (
+                             SELECT 1 FROM audible_items j
+                              WHERE j.account_id = i.account_id AND j.asin = b.asin))
+                     ORDER BY b.id LIMIT 1) AS title_book
+                 FROM audible_items i) i
            WHERE (?1 IS NULL OR account_id = ?1)
              AND (?2 OR removed_at IS NULL)
              AND (title LIKE ?3 ESCAPE '\\' OR subtitle LIKE ?3 ESCAPE '\\'
@@ -380,6 +395,7 @@ pub fn search_items(c: &Connection, q: &CatalogQuery) -> rusqlite::Result<Vec<Ca
                     removed: r.get(14)?,
                     local_book_id: r.get(15)?,
                     cover_path: r.get(16)?,
+                    match_kind: r.get(17)?,
                 })
             },
         )?

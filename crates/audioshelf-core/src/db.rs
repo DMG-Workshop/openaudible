@@ -12,6 +12,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../../../migrations/0002_audible.sql"),
     include_str!("../../../migrations/0003_match_keys.sql"),
     include_str!("../../../migrations/0004_cover_cache.sql"),
+    include_str!("../../../migrations/0005_book_asin.sql"),
 ];
 
 pub fn open(path: &Path) -> Result<Db, AppError> {

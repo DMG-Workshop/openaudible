@@ -37,13 +37,14 @@ crates/audioshelf-core/   Tauri-free core
     library.rs            lenient item parsing, paged fetch, retry/backoff, cancel
     accounts.rs           SecretStore trait, account rows, one-transaction save, search
     service.rs            AudibleService: login -> registered -> sync / needs_reauth / remove
-  src/matching.rs         title/author keys linking catalog items to local books
+  src/matching.rs         ASIN and title/author keys linking catalog items to local books
   tests/pipeline.rs       end-to-end tests against real ffmpeg/ffprobe
   tests/audible.rs        sign-in and sync against a wiremock server (hand-written bodies)
 migrations/0001_init.sql  books, book_files, chapters, jobs, books_fts + triggers
 migrations/0002_audible.sql audible_accounts, audible_items, audible_sync_runs (no secrets)
 migrations/0003_match_keys.sql title_key/author_key on books and audible_items (backfilled on open)
 migrations/0004_cover_cache.sql cover_path/cover_source on audible_items
+migrations/0005_book_asin.sql books.asin; marks existing files changed so the next scan reads it
 src-tauri/                Tauri 2 shell: commands + TauriSink; no business logic
   tauri.conf.json, capabilities/default.json, icons/
 src/                      React UI
@@ -105,7 +106,7 @@ Local-only files to keep out of git: `src-tauri/binaries/` (gitignored), `target
 11. **Audible, Linux keychain.** Secrets go to Secret Service over D-Bus (`keyring`, `async-secret-service`). A desktop without a Secret Service provider (no GNOME Keyring or KWallet) fails sign-in with a credential-store error. Not tested on a real desktop.
 12. **Audible, not built:** companion-PDF download, incremental sync.
 14. **Cover cache.** After each sync the UI calls `audible_cache_covers`, which saves covers to `<app data>/audible-covers/{account}-{asin}.{jpg|png|webp}` (four downloads at a time). Only `media-amazon.com`, `images-amazon.com` and `ssl-images-amazon.com` hosts are fetched, bodies are capped at 8 MiB, and files must be JPEG, PNG or WebP. A changed cover URL is fetched again. Failures are retried on the next sync. Removing an account deletes its covers.
-13. **Local matching is heuristic.** A catalog item links to a local book when the normalized title (`src/matching.rs`: lowercase, subtitle and bracketed notes dropped, leading or trailing article dropped) is equal and the first author's surname matches, or either side has no author. Different editions with the same title and author match; a retitled local copy does not. No ASIN tags are read from local files yet.
+13. **Local matching: ASIN first, then title.** A scan reads an ASIN from a file's `ASIN`, `AUDIBLE_ASIN` or `CDEK` tag, or failing that a standalone `B0` + 8-character token in the file or folder name (`Dune [B0CQ3VWRQ1].m4b`). A catalog item links to a book with the same ASIN first. Otherwise it links on the normalized title (`src/matching.rs`: lowercase, subtitle and bracketed notes dropped, leading or trailing article dropped) plus the first author's surname, skipping books whose ASIN belongs to another item in the same account (so a tagged full-cast edition does not also count as the plain edition). A book tagged with another store's ASIN can still title-match. Editions with the same title and author and no ASIN still match each other; a retitled copy without an ASIN does not. The UI's "On disk" badge says which rule matched. Tag key names are from common tools' output and have not been checked against real files from each tool.
 
 ## Known gotchas
 

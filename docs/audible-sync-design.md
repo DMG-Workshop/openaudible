@@ -4,8 +4,9 @@ Status: implemented as catalog sync in `crates/audioshelf-core/src/audible/`.
 Decisions made in review: Rust inside AudioShelf; system browser with the
 final address pasted back; Audible-username sign-in supported (US, UK, DE);
 the risk of undocumented endpoints and iPhone device type accepted.
-Local-file linking is done with stored match keys (`src/matching.rs`, migration
-0003) instead of a `book_links` table. Cover caching is done (`src/audible/covers.rs`,
+Local-file linking is done with stored match keys (`src/matching.rs`, migrations
+0003 and 0005: ASIN from tags or names first, then title/author) instead of a
+`book_links` table. Cover caching is done (`src/audible/covers.rs`,
 migration 0004). Not yet done: companion PDFs.
 
 Scope: sign in, register a device, persist and refresh tokens, sync the library

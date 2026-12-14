@@ -101,6 +101,8 @@ export type CatalogItem = {
   removed: boolean;
   /** Matching local DRM-free book (same title and author), if scanned. */
   localBookId: number | null;
+  /** "asin" when the local file carries the same ASIN, "title" for a title and author match. */
+  matchKind: "asin" | "title" | null;
   /** Local copy of the cover (app data folder), once saved. */
   coverPath: string | null;
 };

@@ -346,7 +346,18 @@ function Catalog({
             <div className="catalog__text">
               <div className="card__title">
                 {i.title}
-                {i.localBookId != null && <span className="badge">On disk</span>}
+                {i.localBookId != null && (
+                  <span
+                    className="badge"
+                    title={
+                      i.matchKind === "asin"
+                        ? "A file in My files carries this book's ASIN"
+                        : "A book in My files has the same title and author"
+                    }
+                  >
+                    On disk
+                  </span>
+                )}
               </div>
               {i.subtitle && <div className="card__meta">{i.subtitle}</div>}
               <div className="card__meta">{i.authors}</div>

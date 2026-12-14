@@ -68,6 +68,32 @@ pub fn author_key(authors: &str) -> String {
         .unwrap_or_default()
 }
 
+/// An Audible ASIN: ten uppercase letters or digits. Returns it uppercased.
+pub fn normalize_asin(raw: &str) -> Option<String> {
+    let a = raw.trim().to_ascii_uppercase();
+    (a.len() == 10 && a.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(a)
+}
+
+/// ASIN from tags written by Audible (`CDEK` in .aax) or by library tools
+/// (`ASIN`, `AUDIBLE_ASIN`). Keys are matched case-insensitively.
+pub fn asin_from_tags(tags: &std::collections::HashMap<String, String>) -> Option<String> {
+    ["asin", "audible_asin", "cdek"].iter().find_map(|k| {
+        tags.iter()
+            .find(|(tk, _)| tk.eq_ignore_ascii_case(k))
+            .and_then(|(_, v)| normalize_asin(v))
+    })
+}
+
+/// An Audible-style ASIN ("B0" + 8 letters or digits) standing alone in a file
+/// or folder name, e.g. "Dune [B0CQ3VWRQ1].m4b". Other ASIN shapes (ISBN-10)
+/// are too easy to confuse with other numbers in names, so they need a tag.
+pub fn asin_in_name(name: &str) -> Option<String> {
+    name.split(|c: char| !c.is_ascii_alphanumeric())
+        .find(|w| w.len() == 10 && w.starts_with("B0"))
+        .and_then(normalize_asin)
+        .filter(|a| a.bytes().skip(2).any(|b| b.is_ascii_digit()))
+}
+
 /// Fills keys for rows that have none yet (rows written before migration 3).
 pub fn backfill(conn: &Connection) -> rusqlite::Result<()> {
     for (table, author_col, pk) in [
@@ -120,5 +146,25 @@ mod tests {
         assert_eq!(author_key("Martin Luther King Jr."), "king");
         assert_eq!(author_key("J.R.R. Tolkien"), "tolkien");
         assert_eq!(author_key(""), "");
+    }
+
+    #[test]
+    fn asin_from_tags_and_names() {
+        use std::collections::HashMap;
+        let tags: HashMap<String, String> = [("CDEK".to_owned(), " b0cq3vwrq1 ".to_owned())].into();
+        assert_eq!(asin_from_tags(&tags).as_deref(), Some("B0CQ3VWRQ1"));
+        let tags: HashMap<String, String> = [("ASIN".to_owned(), "nope".to_owned())].into();
+        assert_eq!(asin_from_tags(&tags), None);
+        assert_eq!(
+            asin_in_name("Dune [B0CQ3VWRQ1]").as_deref(),
+            Some("B0CQ3VWRQ1")
+        );
+        assert_eq!(
+            asin_in_name("B0CQ3VWRQ1_Dune").as_deref(),
+            Some("B0CQ3VWRQ1")
+        );
+        assert_eq!(asin_in_name("Dune 0441013597"), None);
+        assert_eq!(asin_in_name("XB0CQ3VWRQ1"), None);
+        assert_eq!(asin_in_name("B0OKSHELFS"), None);
     }
 }

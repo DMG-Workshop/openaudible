@@ -477,6 +477,61 @@ async fn catalog_items_link_to_matching_local_books() {
 }
 
 #[tokio::test]
+async fn asin_match_wins_and_claims_its_book() {
+    let e = env(1000, Duration::from_millis(1)).await;
+    let id = signed_in(&e, &rsa_pem()).await;
+    {
+        let c = e.db.lock();
+        let add = |key: &str, title: &str, asin: &str| {
+            c.execute(
+                "INSERT INTO books (group_key, title, author, asin, missing, added_at, updated_at)
+                 VALUES (?1, ?2, 'Frank Herbert', ?3, 0, 0, 0)",
+                rusqlite::params![key, title, asin],
+            )
+            .unwrap();
+            c.last_insert_rowid()
+        };
+        // Tagged with the full-cast edition's ASIN, but titled like the plain one.
+        assert_eq!(add("/books/dune-cast", "Dune", "B0CASTCAST"), 1);
+        // A renamed file whose title no longer matches anything.
+        assert_eq!(add("/books/x", "Track 01", "B0MESSIAH1"), 2);
+        // An ASIN from another store's edition does not block a title match.
+        assert_eq!(add("/books/hyperion", "Hyperion", "B0UKSTORE1"), 3);
+        audioshelf_core::matching::backfill(&c).unwrap();
+    }
+    let with_author = |asin: &str, title: &str| {
+        let mut v = item(asin, title);
+        v["authors"] = json!([{"name": "Frank Herbert"}]);
+        v
+    };
+    Mock::given(method("GET"))
+        .and(path("/1.0/library"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items": [
+            with_author("B0PLAINPL1", "Dune"),
+            with_author("B0CASTCAST", "Dune: Full Cast Edition"),
+            with_author("B0MESSIAH1", "Dune Messiah"),
+            with_author("B0HYPERIO1", "Hyperion"),
+        ]})))
+        .mount(&e.server)
+        .await;
+    e.svc.sync(id).await.unwrap();
+
+    let items = e.svc.items(q(id, "", false)).await.unwrap();
+    let get = |asin: &str| {
+        let i = items.iter().find(|i| i.asin == asin).unwrap();
+        (i.local_book_id, i.match_kind.clone())
+    };
+    assert_eq!(get("B0CASTCAST"), (Some(1), Some("asin".into())));
+    assert_eq!(get("B0MESSIAH1"), (Some(2), Some("asin".into())));
+    assert_eq!(
+        get("B0PLAINPL1"),
+        (None, None),
+        "the only Dune on disk is the full-cast edition"
+    );
+    assert_eq!(get("B0HYPERIO1"), (Some(3), Some("title".into())));
+}
+
+#[tokio::test]
 async fn covers_are_cached_safely_and_only_once() {
     let e = env(1000, Duration::from_millis(1)).await;
     let id = signed_in(&e, &rsa_pem()).await;
