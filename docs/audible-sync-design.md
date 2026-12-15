@@ -7,10 +7,11 @@ the risk of undocumented endpoints and iPhone device type accepted.
 Local-file linking is done with stored match keys (`src/matching.rs`, migrations
 0003 and 0005: ASIN from tags or names first, then title/author) instead of a
 `book_links` table. Cover caching is done (`src/audible/covers.rs`,
-migration 0004). Not yet done: companion PDFs.
+migration 0004). Companion PDFs and incremental sync were investigated and
+dropped; see "Dropped after review" below.
 
 Scope: sign in, register a device, persist and refresh tokens, sync the library
-catalog, and fetch unencrypted extras (cover art, companion PDFs). **Out of scope:**
+catalog, and fetch cover art. **Out of scope:**
 license or voucher requests, activation bytes, and anything that decrypts AAX/AAXC
 audio. Audio stays in Audible's own apps; the catalog links out to them.
 
@@ -117,7 +118,7 @@ failures NetworkError. No retry/backoff in the library itself: we add it.
 - Useful `response_groups`: `product_desc, product_attrs, contributors, series,
   media, relationships, product_extended_attrs, pdf_url, origin_asin, is_finished, percent_complete`.
 - `GET /1.0/library/{asin}?response_groups=...` for a single item.
-- Incremental sync: some clients pass `state_token` or filter by purchase date; to verify.
+- Incremental sync: `purchased_after` (RFC 3339) filters by purchase date. See "Dropped after review".
 - Cover art: `product_images` in the `media` group gives public image URLs (no auth).
 
 All shapes in 1.8 must be confirmed with one real, logged-in request before we
@@ -162,7 +163,7 @@ Reconcile: upsert by (account_id, asin); items not seen this sync are marked
 
 ### 2.3 Extras queue (replaces download/convert)
 
-Jobs: `cover(asin, url)` and `companion_pdf(asin)`. States
+Jobs: `cover(asin, url)` (companion PDFs dropped, see below). States
 Queued -> Running -> Done | Failed{retryable} | Cancelled, same as the
 existing AudioShelf JobManager. Audio: the UI shows "Open in Audible" and,
 if a DRM-free local file is matched (title/author/ASIN tag), links the two.
@@ -194,3 +195,20 @@ sync_runs(id, account_id, started_at, finished_at, pages, items, error)
    de/com/co.uk [read: login.py:270-276].
 4. OK to accept the risk that this uses undocumented endpoints and impersonates
    the iOS app's device type, which may conflict with Audible's terms?
+
+## Dropped after review
+
+Checked against AudibleApi (the C# library Libation uses), commit at
+`github.com/rmcrackan/AudibleApi` HEAD on 2026-12-15:
+
+- **Companion PDFs.** `GetPdfDownloadLinkAsync` (`AudibleApi/Api.Download.cs:407`)
+  reads `pdf_url` from the content **license** response (`Api.Download.cs:139-174`).
+  License requests are out of scope for this project, so PDFs are not fetched.
+  The catalog keeps `pdf_url IS NOT NULL` as a "has PDF" flag only.
+- **Incremental sync.** `/1.0/library` accepts `purchased_after`
+  (`Api.Library.cs:196`), but Libation itself always passes 1970-01-01, i.e. a
+  full sync (`Api.Library.cs:278`, `:400`). A date-filtered sync would miss
+  removals and progress changes (`is_finished`, `percent_complete`) on older
+  books, and AudioShelf already requests 1,000 items per page, so a full sync of
+  a few thousand books is a handful of requests. Full sync stays the only mode.
+
