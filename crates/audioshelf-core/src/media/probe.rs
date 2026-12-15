@@ -18,6 +18,8 @@ pub struct Probe {
     pub duration_ms: Option<i64>,
     pub chapters: Vec<Chapter>,
     pub has_cover: bool,
+    /// Audible ASIN from the file's tags, if it carries one.
+    pub asin: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +118,7 @@ pub fn parse(json: &[u8]) -> anyhow::Result<Probe> {
             .map(|s| (s * 1000.0).round() as i64),
         chapters,
         has_cover,
+        asin: crate::matching::asin_from_tags(t),
     })
 }
 

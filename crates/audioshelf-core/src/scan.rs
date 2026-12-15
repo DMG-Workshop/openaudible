@@ -175,13 +175,28 @@ pub fn persist(
             .or_else(|| first.title.clone())
             .unwrap_or_else(|| stem(&parts[0].0.path));
         let total_ms: i64 = parts.iter().map(|(_, p)| p.duration_ms.unwrap_or(0)).sum();
+        // Tags win; otherwise an ASIN in a file or folder name ("Dune [B0CQ3VWRQ1]").
+        let asin = parts
+            .iter()
+            .find_map(|(_, p)| p.asin.clone())
+            .or_else(|| {
+                let f = &parts[0].0.path;
+                crate::matching::asin_in_name(&stem(f)).or_else(|| {
+                    f.parent()
+                        .and_then(|d| d.file_name())
+                        .and_then(|n| crate::matching::asin_in_name(&n.to_string_lossy()))
+                })
+            })
+            .unwrap_or_default();
 
         let book_id: i64 = tx.query_row(
             "INSERT INTO books (group_key, title, author, narrator, series, year, description,
-                                codec, bitrate_bps, duration_ms, missing, added_at, updated_at)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?11)
+                                codec, bitrate_bps, duration_ms, missing, added_at, updated_at,
+                                title_key, author_key, asin)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,0,?11,?11,?12,?13,?14)
              ON CONFLICT(group_key) DO UPDATE SET
                title=excluded.title, author=excluded.author, narrator=excluded.narrator,
+               title_key=excluded.title_key, author_key=excluded.author_key, asin=excluded.asin,
                series=excluded.series, year=excluded.year, description=excluded.description,
                codec=excluded.codec, bitrate_bps=excluded.bitrate_bps,
                duration_ms=excluded.duration_ms, missing=0, updated_at=excluded.updated_at
@@ -198,6 +213,9 @@ pub fn persist(
                 first.bitrate_bps,
                 total_ms,
                 now,
+                crate::matching::title_key(&title),
+                crate::matching::author_key(first.author.as_deref().unwrap_or("")),
+                asin,
             ],
             |r| r.get(0),
         )?;
@@ -287,5 +305,40 @@ mod tests {
     fn audio_extension_check_is_case_insensitive() {
         assert!(is_audio(Path::new("Book.M4B")));
         assert!(!is_audio(Path::new("cover.jpg")));
+    }
+
+    #[test]
+    fn persist_records_asin_from_tags_or_names() {
+        let db = crate::db::open_in_memory().unwrap();
+        let mut c = db.lock();
+        let tagged = Probe {
+            title: Some("Dune".into()),
+            asin: Some("B0TAGGED01".into()),
+            ..Probe::default()
+        };
+        let untagged = Probe {
+            title: Some("Messiah".into()),
+            ..Probe::default()
+        };
+        let probed = vec![
+            (meta("/lib/Dune [B0NAMED001]/dune.m4b", 1, 1), tagged),
+            (
+                meta("/lib/Messiah [B0FOLDER01]/part.m4b", 1, 1),
+                untagged.clone(),
+            ),
+            (meta("/lib/plain/x.m4b", 1, 1), untagged),
+        ];
+        persist(&mut c, "[]", probed).unwrap();
+        let asin = |title: &str| -> String {
+            c.query_row(
+                "SELECT asin FROM books WHERE group_key LIKE ?1",
+                [title],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(asin("%Dune%"), "B0TAGGED01", "the tag wins over the name");
+        assert_eq!(asin("%Messiah%"), "B0FOLDER01");
+        assert_eq!(asin("%plain%"), "");
     }
 }
